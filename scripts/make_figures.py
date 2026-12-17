@@ -39,7 +39,7 @@ SURFACE = "#fcfcfb"
 INK = "#0b0b0b"
 INK_2 = "#52514e"
 MUTED = "#8a8a85"
-CAT = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"]
+CAT = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#7b5cc4"]
 ACCENT = "#2a78d6"
 ACCENT_HI = "#eb6834"
 REFERENCE = "#52514e"
@@ -336,15 +336,16 @@ def fig_severity(a):
     x = np.arange(len(levels))
     fig, ax = plt.subplots(figsize=(6.0, 3.4))
     keys = [k for k in ["noisy", "dgcnn", "IDSOR", "RangeRestoreNet", "SOR+ROR",
-                        "Temporal+SOR", "pointnet_ae"] if k in series][:6]
+                        "Temporal+SOR", "pointnet_ae"] if k in series]
     for i, k in enumerate(keys):
-        ax.plot(x, series[k], lw=1.8, color=CAT[i % len(CAT)], marker="o", ms=4)
-        ax.annotate(f" {PRETTY.get(k, k)}", (x[-1], series[k][-1]), fontsize=8,
-                    color=INK_2, va="center")
+        ax.plot(x, series[k], lw=1.8, color=CAT[i % len(CAT)], marker="o", ms=4,
+                label=PRETTY.get(k, k).replace("\n", " "))
+    # a legend rather than end-of-line labels: SOR+ROR and Temporal+SOR
+    # converge at heavy rain and their labels would overlap
+    ax.legend(fontsize=8, frameon=False, loc="upper left")
     ax.set_xticks(x)
     ax.set_xticklabels([f"{l}\n{r} mm/h" for l, r in zip(levels, [10, 25, 50])], fontsize=8)
     ax.set_ylabel("Chamfer Distance (m)")
-    ax.set_xlim(-0.15, len(levels) - 0.35)
     ax.set_title("Robustness across corruption severity", loc="left", color=INK)
     ax.grid(True); ax.set_axisbelow(True)
     fig.tight_layout()
@@ -389,7 +390,7 @@ def fig_fixes(a):
     b = axes[0].bar(labels, cd, width=0.5, color=[ACCENT, CRITICAL])
     _barlabels(axes[0], b, cd)
     for xi, v in enumerate(ret):
-        axes[0].text(xi, 0.02, f"{v:.0f}% of input points", ha="center",
+        axes[0].text(xi, 0.02, f"{v:.0f}% of\ninput points", ha="center",
                      fontsize=7.5, color=SURFACE, fontweight="bold")
     axes[0].set_ylabel("Chamfer Distance (m)")
     axes[0].set_title("Chamfer Distance is gameable by densification",
@@ -404,7 +405,7 @@ def fig_fixes(a):
     for xi, k in enumerate(["icp", "uncompensated"]):
         axes[1].text(xi, 0.008, f"{e[k]['retention_pct']:.0f}% retained", ha="center",
                      fontsize=7.5, color=SURFACE, fontweight="bold")
-    axes[1].set_title("Ego-motion compensation is required, not optional",
+    axes[1].set_title("Ego-motion compensation is required",
                       loc="left", fontsize=9)
     axes[1].set_ylim(0, max(cd2) * 1.25)
     for ax in axes:

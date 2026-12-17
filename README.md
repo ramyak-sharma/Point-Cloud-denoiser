@@ -118,6 +118,11 @@ on whichever pipeline stage happened to run last.
 
 ### Ablations produced by `--stage ablate`
 
+All sweeps use the same 30 paired observations as the main table (10 test
+frames × 3 seeds, identical corruption seeds), so each default setting
+reproduces its main-table value exactly. The earlier 3-frame, single-seed
+results are kept in `results/ablations_3frame_old.json` for reference.
+
 | Sweep | Question it answers |
 |---|---|
 | corruption severity | do the methods degrade gracefully from light to heavy rain? |
@@ -260,8 +265,8 @@ statistically weak. Reconstruction error is a rough guide at best.
 
 **3. Chamfer Distance can be gamed by emitting more points.** The
 recombination ablation is the sharpest evidence: the legacy `union` mode
-scores a *better* CD (0.525) than the corrected `nn_project` mode (0.569)
-while returning **232% of the input points**. Densifying a cloud shortens
+scores a *better* CD (0.485) than the corrected `nn_project` mode (0.521)
+while returning **231% of the input points**. Densifying a cloud shortens
 the clean→denoised nearest-neighbour term faster than it lengthens the
 reverse term. Any CD comparison that does not also report retention is
 therefore unsafe — which is why the table above carries that column.
@@ -409,13 +414,13 @@ count, is measurably better than the noisy input on CD (+8.9%), and *still*
 loses 76% of the detector's recall (p < 0.0001). The previous objection —
 that its collapse was an artefact of 165% densification — no longer applies.
 The recombination ablation additionally shows CD improving as point count
-rises to 232%, a second and independent demonstration of the same weakness
+rises to 231%, a second and independent demonstration of the same weakness
 in the metric.
 
 Corrections (3) and (4) changed results in the direction the analysis
-predicted. ICP compensation improves the temporal filter from CD 0.227 to
-**0.177** while retaining 5 percentage points more of the cloud (83.7% vs
-78.4%) — i.e. uncompensated it really was deleting real structure. Closing
+predicted. ICP compensation improves Temporal+SOR from CD 0.465 to
+**0.317** while retaining 5 percentage points more of the cloud (81.4% vs
+76.2%) — i.e. uncompensated it really was deleting real structure. Closing
 the coverage gap costs **+27% patches (+38 ms/frame)**, a latency regression
 accepted in exchange for a removal recall no longer capped by a sampling
 artefact; the DGCNN's CD improvement over the previous run rose from 59% to

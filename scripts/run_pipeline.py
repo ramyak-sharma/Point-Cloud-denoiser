@@ -379,7 +379,15 @@ def _write_markdown_table(summary: dict, out_path: Path):
 
 
 def stage_ablate(cfg):
-    """Noise-intensity and SOR-parameter sweeps on a few test frames."""
+    """Ablations on the SAME paired protocol as the main evaluation.
+
+    Every ablation runs on the first `num_test_frames` test frames x
+    `num_seeds` seeds, with the noise seeds stage_evaluate uses
+    (1000 + 100*s + i for the scan, 9000 + 100*s + i for the previous
+    sweep). The default operating point of each sweep therefore reproduces
+    the Table 2 numbers exactly, and ablation values are directly
+    comparable with the main results.
+    """
     import copy
 
     splits = get_splits(cfg)
@@ -390,125 +398,134 @@ def stage_ablate(cfg):
         for name in ("pointnet_ae", "dgcnn")
         if (ckpt_dir / f"{name}.pt").exists()
     }
-    test_paths = splits["test"][:3]
-    frames = [_load_frame(p, cfg) for p in test_paths]
+    range_ckpt = ckpt_dir / "range_unet.pt"
+    range_model = (
+        load_range_checkpoint(range_ckpt, device) if range_ckpt.exists() else None
+    )
+    test_paths = splits["test"][: cfg["evaluation"]["num_test_frames"]]
+    n_seeds = cfg["evaluation"].get("num_seeds", 1)
+    obs = [(s, i, p) for s in range(n_seeds) for i, p in enumerate(test_paths)]
+    clean_cache = {p: _load_frame(p, cfg) for p in test_paths}
     results_dir = resolve(cfg, cfg["evaluation"]["results_dir"])
+    seed_scan = lambda s, i: 1000 + 100 * s + i
+    seed_prev = lambda s, i: 9000 + 100 * s + i
+    ablation = {"protocol": {"n_frames": len(test_paths), "n_seeds": n_seeds,
+                             "n_observations": len(obs),
+                             "seeds": "scan 1000+100s+i, previous sweep 9000+100s+i "
+                                      "(identical to the evaluate stage)"}}
 
-    # ── ablation 1: corruption severity sweep (Robo3D convention) ────────
+    # -- ablation 1: corruption severity sweep, all six methods ------------
     severities = list(cfg["noise"]["severity_presets"])
     series: dict[str, list[float]] = {}
+    series_n: dict[str, list[int]] = {}
     for sev in severities:
         c = apply_severity(cfg, sev)
         agg: dict[str, list[float]] = {}
-        for i, clean in enumerate(frames):
-            noisy = inject_noise(clean, c, seed=2000 + i)
-            agg.setdefault("noisy", []).append(chamfer_distance(clean, noisy.points))
-            prev_noisy = _prev_noisy_cloud(test_paths[i], c, seed=9500 + i)
+        for s, i, path in obs:
+            clean = clean_cache[path]
+            noisy = inject_noise(clean, c, seed=seed_scan(s, i))
+            agg.setdefault("noisy", []).append(chamfer_distance(clean[:, :3], noisy.points[:, :3]))
+            prev_noisy = _prev_noisy_cloud(path, c, seed=seed_prev(s, i))
             for method, (pts, _, _) in _denoise_all_methods(
-                noisy, c, models, device, prev_noisy
+                noisy, c, models, device, prev_noisy, range_model
             ).items():
-                agg.setdefault(method, []).append(chamfer_distance(clean, pts))
+                agg.setdefault(method, []).append(chamfer_distance(clean[:, :3], pts[:, :3]))
         for k, v in agg.items():
-            series.setdefault(k, []).append(float(np.mean(v)))
-    viz.ablation_lines(list(range(len(severities))), series,
-                       f"corruption severity ({' / '.join(severities)})",
-                       "Chamfer Distance (m)",
-                       results_dir / "plots" / "ablation_severity.png",
-                       "Robustness across severity levels (rain rate 10/25/50 mm/h)")
-    ablation = {"severity": {"levels": severities, "series": series}}
+            series.setdefault(k, []).append(float(np.nanmean(v)))
+            series_n.setdefault(k, []).append(len(v))
+        print(f"[ablate] severity {sev}: " + ", ".join(f"{k}={np.nanmean(v):.3f}" for k, v in agg.items()))
+    ablation["severity"] = {"levels": severities, "series": series, "n": series_n}
 
-    # ── ablation 2: SOR k / std_ratio sweep ──────────────────────────────
+    # -- ablation 2: SOR k / std_ratio sweep (SOR alone) --------------------
     ks = [8, 16, 20, 32, 48]
     stds = [1.0, 1.5, 2.0, 2.5, 3.0]
-    clean = frames[0]
-    noisy = inject_noise(clean, cfg, seed=3000)
-    k_cd = [chamfer_distance(clean, sor_filter(noisy.points, k, 2.0)[0]) for k in ks]
-    s_cd = [chamfer_distance(clean, sor_filter(noisy.points, 20, s)[0]) for s in stds]
-    viz.ablation_lines(ks, {"SOR (std_ratio=2.0)": k_cd}, "nb_neighbors (k)",
-                       "Chamfer Distance (m)",
-                       results_dir / "plots" / "ablation_sor_k.png", "SOR sensitivity to k")
-    viz.ablation_lines(stds, {"SOR (k=20)": s_cd}, "std_ratio (alpha)",
-                       "Chamfer Distance (m)",
-                       results_dir / "plots" / "ablation_sor_std.png",
-                       "SOR sensitivity to std_ratio")
-    ablation["sor_k"] = {"x": ks, "cd": k_cd}
-    ablation["sor_std_ratio"] = {"x": stds, "cd": s_cd}
+    k_cd = {k: [] for k in ks}
+    s_cd = {a: [] for a in stds}
+    for s, i, path in obs:
+        clean = clean_cache[path]
+        xyz = inject_noise(clean, cfg, seed=seed_scan(s, i)).points[:, :3]
+        for k in ks:
+            k_cd[k].append(chamfer_distance(clean[:, :3], sor_filter(xyz, k, 2.0)[0]))
+        for a in stds:
+            s_cd[a].append(chamfer_distance(clean[:, :3], sor_filter(xyz, 20, a)[0]))
+    ablation["sor_k"] = {"x": ks, "cd": [float(np.nanmean(k_cd[k])) for k in ks]}
+    ablation["sor_std_ratio"] = {"x": stds, "cd": [float(np.nanmean(s_cd[a])) for a in stds]}
+    print(f"[ablate] SOR k: {ablation['sor_k']['cd']}  std: {ablation['sor_std_ratio']['cd']}")
 
-    # ── ablation 3: AE patch recombination ───────────────────────────────
-    # Quantifies how much of the PointNet-AE's apparent failure was the
-    # recombination step rather than the model: the legacy `union` mode
-    # returns ~1.7x the input points, inflating CD from the denoised side.
+    # -- ablation 3: AE patch recombination ---------------------------------
     if "pointnet_ae" in models:
         recomb = {}
         for mode in ("nn_project", "union"):
             c = copy.deepcopy(cfg)
             c["patches"]["ae_recombination"] = mode
-            cds, rets = [], []
-            for i, clean in enumerate(frames):
-                noisy = inject_noise(clean, c, seed=3100 + i)
+            cds, rets, noisy_cds = [], [], []
+            for s, i, path in obs:
+                clean = clean_cache[path]
+                noisy = inject_noise(clean, c, seed=seed_scan(s, i))
                 pts, _, _ = denoise_cloud(
-                    models["pointnet_ae"][0], "pointnet_ae", noisy.points, c, device
+                    models["pointnet_ae"][0], "pointnet_ae", noisy.points[:, :3], c, device
                 )
-                cds.append(chamfer_distance(clean, pts))
+                cds.append(chamfer_distance(clean[:, :3], pts))
+                noisy_cds.append(chamfer_distance(clean[:, :3], noisy.points[:, :3]))
                 rets.append(100.0 * len(pts) / len(noisy.points))
-            recomb[mode] = {"cd": float(np.mean(cds)),
-                            "retention_pct": float(np.mean(rets))}
+            recomb[mode] = {"cd": float(np.nanmean(cds)),
+                            "retention_pct": float(np.mean(rets)),
+                            "cd_noisy": float(np.nanmean(noisy_cds))}
         ablation["ae_recombination"] = recomb
         print(f"[ablate] AE recombination: {recomb}")
 
-    # ── ablation 4: temporal filter with / without ego-motion ICP ────────
-    # Inter-sweep translation on these drives averages 0.56 m against a
-    # 0.5 m consistency radius, so this is not a refinement but a
-    # correctness requirement.
+    # -- ablation 4: Temporal+SOR with / without ego-motion ICP -------------
+    # The full Temporal+SOR method (as in Table 2), so the ICP row equals
+    # its Table 2 value; the filter-only numbers are kept for reference.
     ego = {}
     for compensate in (True, False):
-        cds, rets = [], []
-        for i, clean in enumerate(frames):
-            noisy = inject_noise(clean, cfg, seed=3200 + i)
-            prev_noisy = _prev_noisy_cloud(test_paths[i], cfg, seed=9600 + i)
+        cds, rets, f_cds, f_rets = [], [], [], []
+        for s, i, path in obs:
+            clean = clean_cache[path]
+            noisy = inject_noise(clean, cfg, seed=seed_scan(s, i))
+            prev_noisy = _prev_noisy_cloud(path, cfg, seed=seed_prev(s, i))
             if prev_noisy is None:
                 continue
-            t_pts, _, _ = temporal_filter(
-                noisy.points, prev_noisy, compensate_ego_motion=compensate
-            )
-            cds.append(chamfer_distance(clean, t_pts))
-            rets.append(100.0 * len(t_pts) / len(noisy.points))
+            xyz = noisy.points[:, :3]
+            t_pts, _, _ = temporal_filter(xyz, prev_noisy[:, :3],
+                                          compensate_ego_motion=compensate)
+            s_pts, _, _ = sor_filter(t_pts, **cfg["filters"]["sor"])
+            cds.append(chamfer_distance(clean[:, :3], s_pts))
+            rets.append(100.0 * len(s_pts) / len(xyz))
+            f_cds.append(chamfer_distance(clean[:, :3], t_pts))
+            f_rets.append(100.0 * len(t_pts) / len(xyz))
         if cds:
             ego["icp" if compensate else "uncompensated"] = {
-                "cd": float(np.nanmean(cds)), "retention_pct": float(np.mean(rets))
+                "cd": float(np.nanmean(cds)), "retention_pct": float(np.mean(rets)),
+                "n": len(cds),
+                "filter_only_cd": float(np.nanmean(f_cds)),
+                "filter_only_retention_pct": float(np.mean(f_rets)),
             }
     if ego:
         ablation["temporal_ego_motion"] = ego
         print(f"[ablate] temporal ego-motion: {ego}")
 
-    # ── ablation 5: DGCNN outlier-probability threshold ──────────────────
-    # 0.5 is the default but nothing justified it; this is the model's
-    # precision/recall dial and it trades CD against retention directly.
+    # -- ablation 5: DGCNN outlier-probability threshold --------------------
     if "dgcnn" in models:
         thresholds = [0.3, 0.4, 0.5, 0.6, 0.7]
         sweep = {"x": thresholds, "cd": [], "removal_f1": [], "retention_pct": []}
         for th in thresholds:
             cds, f1s, rets = [], [], []
-            for i, clean in enumerate(frames):
-                noisy = inject_noise(clean, cfg, seed=3300 + i)
+            for s, i, path in obs:
+                clean = clean_cache[path]
+                noisy = inject_noise(clean, cfg, seed=seed_scan(s, i))
                 pts, _, kept = denoise_cloud(
-                    models["dgcnn"][0], "dgcnn", noisy.points, cfg, device,
+                    models["dgcnn"][0], "dgcnn", noisy.points[:, :3], cfg, device,
                     outlier_threshold=th,
                 )
-                cds.append(chamfer_distance(clean, pts))
+                cds.append(chamfer_distance(clean[:, :3], pts[:, :3]))
                 f1s.append(removal_scores(kept, noisy.labels)["removal_f1"])
                 rets.append(100.0 * len(pts) / len(noisy.points))
             sweep["cd"].append(float(np.nanmean(cds)))
             sweep["removal_f1"].append(float(np.mean(f1s)))
             sweep["retention_pct"].append(float(np.mean(rets)))
-        viz.ablation_lines(
-            thresholds, {"CD (m)": sweep["cd"], "removal F1": sweep["removal_f1"]},
-            "DGCNN outlier probability threshold", "value",
-            results_dir / "plots" / "ablation_dgcnn_threshold.png",
-            "DGCNN removal threshold: geometry vs classification",
-        )
+            print(f"[ablate] dgcnn threshold {th}: cd={sweep['cd'][-1]:.4f} f1={sweep['removal_f1'][-1]:.3f}")
         ablation["dgcnn_threshold"] = sweep
-        print(f"[ablate] dgcnn threshold sweep: {sweep}")
 
     with open(results_dir / "ablations.json", "w") as f:
         json.dump(ablation, f, indent=2)

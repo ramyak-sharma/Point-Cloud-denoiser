@@ -404,9 +404,9 @@ function initDashboard(metrics, detection, ablations) {
     })), { unit: ' ms', fmt: (v) => v.toFixed(0), reference: 100, referenceLabel: '10 Hz budget' });
 
   const sev = ablations.severity;
-  const keys = ['noisy', 'dgcnn', 'IDSOR', 'RangeRestoreNet', 'SOR+ROR', 'pointnet_ae']
+  const keys = ['noisy', 'dgcnn', 'IDSOR', 'RangeRestoreNet', 'SOR+ROR', 'Temporal+SOR', 'pointnet_ae']
     .filter((k) => k in sev.series);
-  const hues = [C.muted, C.accent, C.good, C.hi, '#c98500', C.bad];
+  const hues = [C.muted, C.accent, C.good, C.hi, '#c98500', '#7b5cc4', C.bad];
   lineChart(document.getElementById('chart-severity'),
     sev.levels.map((l, i) => `${l}\n${[10, 25, 50][i]} mm/h`),
     keys.map((k, i) => ({ label: PRETTY[k] || k, colour: hues[i % hues.length], values: sev.series[k] })),
